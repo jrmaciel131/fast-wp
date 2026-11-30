@@ -234,7 +234,9 @@ class Cache {
 			$expired = false;
 			$it      = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( FAST_WP_CACHE_DIR . '/pages', \FilesystemIterator::SKIP_DOTS ) );
 			foreach ( $it as $file ) {
-				if ( $file->isFile() && $file->getMTime() + $life < $now ) {
+				// Only cached pages expire. The folder's .htaccess (headers for the .gz
+				// files) must stay: without it Apache sends the .gz as a download.
+				if ( $file->isFile() && 0 === strpos( $file->getFilename(), 'index' ) && $file->getMTime() + $life < $now ) {
 					@unlink( $file->getPathname() ); // phpcs:ignore
 					$expired = true;
 				}
@@ -242,6 +244,9 @@ class Cache {
 			if ( $expired && Settings::get( 'cache_preload' ) ) {
 				self::schedule_preload( 10 );
 			}
+		}
+		if ( ! is_file( FAST_WP_CACHE_DIR . '/pages/.htaccess' ) ) {
+			Htaccess::write_pages_htaccess();
 		}
 
 		// Optimized files: every page generated after the last purge "touches" the files it uses.

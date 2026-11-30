@@ -153,10 +153,12 @@ class Htaccess {
 		$out[] = '<IfModule mod_rewrite.c>';
 		$out[] = 'RewriteEngine On';
 		$out[] = 'RewriteBase ' . $base;
-		// Compressed version (.gz).
+		// Compressed version (.gz). Only while the cache folder's .htaccess exists:
+		// without its headers Apache would send the .gz as a file download.
 		$out[] = '<IfModule mod_mime.c>';
 		$out   = array_merge( $out, $conds );
 		$out[] = 'RewriteCond %{HTTP:Accept-Encoding} gzip';
+		$out[] = 'RewriteCond "' . $cache_fs . '/.htaccess" -f';
 		$out[] = 'RewriteCond "' . $cache_fs . '/%{HTTP_HOST}%{REQUEST_URI}index' . $suffix . '.html.gz" -f';
 		$out[] = 'RewriteRule .* "' . $cache_url . '/%{HTTP_HOST}%{REQUEST_URI}index' . $suffix . '.html.gz" [L]';
 		$out[] = '</IfModule>';
@@ -164,6 +166,22 @@ class Htaccess {
 		$out   = array_merge( $out, $conds );
 		$out[] = 'RewriteCond "' . $cache_fs . '/%{HTTP_HOST}%{REQUEST_URI}index' . $suffix . '.html" -f';
 		$out[] = 'RewriteRule .* "' . $cache_url . '/%{HTTP_HOST}%{REQUEST_URI}index' . $suffix . '.html" [L]';
+		$out[] = '</IfModule>';
+		// Headers for the cached .gz also from here, in case the folder's .htaccess is ignored.
+		$out[] = '<IfModule mod_mime.c>';
+		$out[] = '<FilesMatch "^index[^/]*\.html\.gz$">';
+		$out[] = 'ForceType text/html';
+		$out[] = 'AddEncoding gzip .gz';
+		$out[] = '</FilesMatch>';
+		$out[] = '</IfModule>';
+		$out[] = '<IfModule mod_headers.c>';
+		$out[] = '<FilesMatch "^index[^/]*\.html\.gz$">';
+		$out[] = 'Header set Content-Encoding gzip';
+		$out[] = 'Header append Vary Accept-Encoding';
+		$out[] = '</FilesMatch>';
+		$out[] = '</IfModule>';
+		$out[] = '<IfModule mod_setenvif.c>';
+		$out[] = 'SetEnvIf Request_URI "/index[^/]*\.html\.gz$" no-gzip';
 		$out[] = '</IfModule>';
 		return $out;
 	}

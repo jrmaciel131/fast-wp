@@ -201,6 +201,25 @@ file_put_contents( $wpconfig, "<?php\n// nothing here\n" );
 check( ! FastWP\Cache::set_wp_cache( true ) && 'unexpected' === get_option( FastWP\Cache::WPCONFIG_STATUS ), 'unusual wp-config.php is not touched (reason stored)' );
 unlink( $wpconfig );
 
+echo "\n== Expired cache cleanup ==\n";
+require_once FAST_WP_DIR . 'includes/class-htaccess.php';
+fwp_set( array( 'cache_lifespan' => 10, 'cache_preload' => 0 ) );
+$pages = FAST_WP_CACHE_DIR . '/pages';
+@mkdir( $pages . '/example.com', 0777, true );
+FastWP\Htaccess::write_pages_htaccess();
+$old = time() - 11 * HOUR_IN_SECONDS;
+foreach ( array( $pages . '/.htaccess', $pages . '/example.com/index-https.html', $pages . '/example.com/index-https.html.gz' ) as $f ) {
+	file_exists( $f ) || file_put_contents( $f, 'x' );
+	touch( $f, $old );
+}
+FastWP\Cache::cleanup_expired();
+check( ! file_exists( $pages . '/example.com/index-https.html.gz' ), 'expired .gz page removed' );
+check( is_file( $pages . '/.htaccess' ), 'cache folder .htaccess (gzip headers) is kept' );
+unlink( $pages . '/.htaccess' );
+FastWP\Cache::cleanup_expired();
+check( is_file( $pages . '/.htaccess' ), 'missing cache folder .htaccess is recreated' );
+fwp_set( array() );
+
 echo "\n== Translations ==\n";
 fwp_set( array( 'language' => 'en_US' ) );
 check( 'Play video' === FastWP\t( 'Play video' ), 'English is the source language' );
