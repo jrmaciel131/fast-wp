@@ -220,6 +220,57 @@ FastWP\Cache::cleanup_expired();
 check( is_file( $pages . '/.htaccess' ), 'missing cache folder .htaccess is recreated' );
 fwp_set( array() );
 
+echo "\n== Elementor desktop/mobile tops ==\n";
+fwp_set( array() );
+$bp_css = '<style>@media (max-width:767px){.elementor .elementor-hidden-mobile{display:none}}</style>';
+$top    = function ( $desk, $mob ) use ( $bp_css ) {
+	return '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>T</title>' . $bp_css . '</head><body>'
+		. '<header><img src="' . FWP_TEST_HOME . '/logo.png" width="120" height="40" alt="l"></header>'
+		. '<div data-elementor-type="wp-page">'
+		. '<section class="elementor-element elementor-hidden-mobile e-con"><div class="e-con-inner"><div class="w">'
+		. '<img fetchpriority="high" src="' . FWP_TEST_HOME . '/' . $desk . '" width="1080" height="1080" alt="d"></div></div></section>'
+		. '<section class="elementor-element elementor-hidden-desktop elementor-hidden-tablet e-con"><div class="e-con-inner"><div class="w">'
+		. '<img fetchpriority="high" src="' . FWP_TEST_HOME . '/' . $mob . '" width="800" height="800" alt="m"></div></div></section>'
+		. '<p>t</p><img src="' . FWP_TEST_HOME . '/x1.jpg" alt="1"><img src="' . FWP_TEST_HOME . '/x2.jpg" alt="2"><img src="' . FWP_TEST_HOME . '/x3.jpg" alt="3">'
+		. '</div></body></html>';
+};
+$o5 = ( new Optimizer() )->process( $top( 'hero.webp', 'hero.webp' ) );
+check( ! preg_match( '#<img[^>]*alt="m"[^>]*loading="lazy"|<img[^>]*loading="lazy"[^>]*alt="m"#', $o5 ), 'mobile copy of the top image is not lazy loaded' );
+check( 1 === preg_match_all( '#<link rel="preload" as="image"[^>]*hero\.webp#', $o5 ) && ! preg_match( '#<link rel="preload"[^>]*hero\.webp[^>]*media=#', $o5 ), 'same file on both: one preload, no media' );
+check( (bool) preg_match( '#<img[^>]*x3\.jpg[^>]*loading="lazy"#', $o5 ), 'images below still lazy loaded' );
+$o6 = ( new Optimizer() )->process( $top( 'desk.webp', 'mob.webp' ) );
+check( (bool) preg_match( '#<link rel="preload"[^>]*desk\.webp[^>]*media="\(min-width: 768px\)"#', $o6 ), 'desktop image preloaded on desktop only' );
+check( (bool) preg_match( '#<link rel="preload"[^>]*mob\.webp[^>]*media="\(max-width: 767px\)"#', $o6 ), 'mobile image preloaded on mobile only' );
+check( ! preg_match( '#<img[^>]*(desk|mob)\.webp[^>]*(loading=|fetchpriority=)#', $o6 ), 'device copies: no lazy load, no competing high priority' );
+$o7 = ( new Optimizer() )->process( str_replace( 'elementor-hidden-desktop elementor-hidden-tablet', 'other', $top( 'desk.webp', 'mob.webp' ) ) );
+check( ! preg_match( '#<link rel="preload"[^>]*mob\.webp#', $o7 ) && ! preg_match( '#<link rel="preload"[^>]*media=#', $o7 ), 'shared content image is not treated as the mobile top' );
+check( ! preg_match( '#<img[^>]*mob\.webp[^>]*loading="lazy"#', $o7 ), 'image marked fetchpriority="high" never gets lazy load' );
+
+echo "\n== Never lazy load (user list) ==\n";
+$ex_page = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>T</title></head><body><main><p>t</p>'
+	. '<img src="' . FWP_TEST_HOME . '/a1.jpg" alt="1"><img src="' . FWP_TEST_HOME . '/a2.jpg" alt="2"><img src="' . FWP_TEST_HOME . '/a3.jpg" alt="3">'
+	. '<div class="elementor-element elementor-element-533b62c7 e-con" data-id="533b62c7"><div class="w"><img src="' . FWP_TEST_HOME . '/by-elementor-id.jpg" alt="e"></div></div>'
+	. '<section id="topo"><div><div><img src="' . FWP_TEST_HOME . '/by-css-id.jpg" alt="i"></div></div></section>'
+	. '<div class="minha-faixa"><img src="' . FWP_TEST_HOME . '/by-class.jpg" alt="c"></div>'
+	. '<img src="' . FWP_TEST_HOME . '/uploads/banner-topo-2.webp" loading="lazy" alt="f">'
+	. '<img class="foto-chave" src="' . FWP_TEST_HOME . '/own-class.jpg" alt="o">'
+	. '<img src="' . FWP_TEST_HOME . '/still-lazy.jpg" alt="s">'
+	. '<iframe src="https://www.google.com/maps/embed?pb=2" id="mapa"></iframe><iframe src="https://www.google.com/maps/embed?pb=3"></iframe>'
+	. '<div style="background-image:url(' . FWP_TEST_HOME . '/bg1.jpg)">1</div><div style="background-image:url(' . FWP_TEST_HOME . '/bg2.jpg)">2</div>'
+	. '<div id="fundo" style="background-image:url(' . FWP_TEST_HOME . '/bg3.jpg)">3</div><div style="background-image:url(' . FWP_TEST_HOME . '/bg4.jpg)">4</div>'
+	. '</main></body></html>';
+fwp_set( array( 'lazy_exclude' => "533b62c7\n#topo\n.minha-faixa\nbanner-topo\n.foto-chave\n#mapa\n#fundo" ) );
+$o8 = ( new Optimizer() )->process( $ex_page );
+foreach ( array( 'by-elementor-id' => 'Elementor element ID', 'by-css-id' => 'CSS ID of a container', 'by-class' => 'class of a container', 'banner-topo-2' => 'part of the file name (removes lazy the theme added)', 'own-class' => 'class on the image itself' ) as $file => $label ) {
+	check( (bool) preg_match( '#<img[^>]*' . preg_quote( $file, '#' ) . '[^>]*>#', $o8, $mm ) && false === strpos( $mm[0], 'loading=' ), 'excluded by ' . $label );
+}
+check( (bool) preg_match( '#<img[^>]*still-lazy\.jpg[^>]*loading="lazy"#', $o8 ), 'other images still lazy loaded' );
+check( ! preg_match( '#<iframe[^>]*id="mapa"[^>]*loading=|<iframe[^>]*loading=[^>]*id="mapa"#', $o8 ) && (bool) preg_match( '#<iframe[^>]*pb=3[^>]*loading="lazy"#', $o8 ), 'iframe excluded by CSS ID, others still lazy' );
+check( false !== strpos( $o8, 'bg3.jpg)' ) && false === strpos( $o8, 'data-fwp-bg="' . FWP_TEST_HOME . '/bg3.jpg' ) && false !== strpos( $o8, 'data-fwp-bg="' . FWP_TEST_HOME . '/bg4.jpg' ), 'background excluded by CSS ID, others still lazy' );
+fwp_set( array() );
+$o9 = ( new Optimizer() )->process( $ex_page );
+check( (bool) preg_match( '#<img[^>]*by-elementor-id\.jpg[^>]*loading="lazy"#', $o9 ), 'empty list: nothing excluded' );
+
 echo "\n== Translations ==\n";
 fwp_set( array( 'language' => 'en_US' ) );
 check( 'Play video' === FastWP\t( 'Play video' ), 'English is the source language' );

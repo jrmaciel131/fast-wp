@@ -29,15 +29,17 @@ class Media {
 		$lcp       = (bool) Settings::get( 'lcp_priority' );
 		$webp      = (bool) Settings::get( 'webp_serve' );
 		$dims      = (bool) Settings::get( 'image_dimensions' );
-		$lcp_index = $lcp ? $this->find_lcp_index( $html ) : -1;
+		$lcp_map   = $lcp ? $this->find_lcp( $html ) : array();
+		$this->prepare_exclusions( $html );
 
 		$index = -1;
 		$html  = preg_replace_callback(
 			'#<img\b[^>]*>#i',
-			function ( $m ) use ( &$index, $lazy, $skip, $lcp_index, $webp, $dims ) {
+			function ( $m ) use ( &$index, $lazy, $skip, $lcp_map, $webp, $dims ) {
 				$index++;
-				$tag   = $m[0];
-				$attrs = Html::attrs( $tag );
+				$tag      = $m[0][0];
+				$attrs    = Html::attrs( $tag );
+				$excluded = $this->is_excluded( $attrs, $m[0][1] );
 				if ( isset( $attrs['data-fwp-skip'] ) ) {
 					return $tag;
 				}
@@ -67,18 +69,29 @@ class Media {
 					}
 				}
 
-				if ( $index === $lcp_index ) {
+				// The page marked it as the main image: never lazy load it.
+				$high = isset( $attrs['fetchpriority'] ) && 'high' === strtolower( (string) $attrs['fetchpriority'] );
+
+				if ( isset( $lcp_map[ $index ] ) ) {
+					$lcp_item = $lcp_map[ $index ];
 					unset( $attrs['loading'] );
-					$attrs['fetchpriority'] = 'high';
-					$attrs['decoding']      = 'async';
-					$this->add_lcp_preload( $attrs );
+					if ( $lcp_item['high'] ) {
+						$attrs['fetchpriority'] = 'high';
+					} else {
+						// Desktop and mobile copies with different files: the preloads (with
+						// media) pick the right one; high priority on both would compete.
+						unset( $attrs['fetchpriority'] );
+					}
+					$attrs['decoding'] = 'async';
+					$this->add_lcp_preload( $attrs, $lcp_item['media'] );
 					$changed = true;
-				} elseif ( $index < $skip ) {
+				} elseif ( $index < $skip || $excluded ) {
+					// Excluded by the user: loads right away, even if the theme asked for lazy load.
 					if ( isset( $attrs['loading'] ) && 'lazy' === strtolower( (string) $attrs['loading'] ) ) {
 						unset( $attrs['loading'] );
 						$changed = true;
 					}
-				} elseif ( $lazy && ! $no_lazy && ! isset( $attrs['loading'] ) && ! isset( $attrs['data-src'] ) ) {
+				} elseif ( $lazy && ! $no_lazy && ! $high && ! isset( $attrs['loading'] ) && ! isset( $attrs['data-src'] ) ) {
 					$attrs['loading'] = 'lazy';
 					if ( ! isset( $attrs['decoding'] ) ) {
 						$attrs['decoding'] = 'async';
@@ -87,27 +100,35 @@ class Media {
 				}
 				return $changed ? Html::tag( 'img', $attrs, '/>' === substr( $tag, -2 ) ) : $tag;
 			},
-			$html
+			$html,
+			-1,
+			$count,
+			PREG_OFFSET_CAPTURE
 		);
 
 		if ( Settings::get( 'youtube_facade' ) ) {
 			$html = $this->youtube( $html );
 		}
 		if ( Settings::get( 'lazy_iframes' ) ) {
+			$this->prepare_exclusions( $html );
 			$html = preg_replace_callback(
 				'#<iframe\b[^>]*>#i',
 				function ( $m ) {
-					$attrs = Html::attrs( $m[0] );
-					if ( isset( $attrs['loading'] ) || isset( $attrs['data-no-lazy'] ) || empty( $attrs['src'] ) ) {
-						return $m[0];
+					$attrs = Html::attrs( $m[0][0] );
+					if ( isset( $attrs['loading'] ) || isset( $attrs['data-no-lazy'] ) || empty( $attrs['src'] ) || $this->is_excluded( $attrs, $m[0][1] ) ) {
+						return $m[0][0];
 					}
 					$attrs['loading'] = 'lazy';
 					return Html::tag( 'iframe', $attrs );
 				},
-				$html
+				$html,
+				-1,
+				$count,
+				PREG_OFFSET_CAPTURE
 			);
 		}
 		if ( Settings::get( 'lazy_bg' ) ) {
+			$this->prepare_exclusions( $html );
 			$html = $this->lazy_backgrounds( $html );
 		}
 		foreach ( Settings::lines( 'lcp_preload_urls' ) as $url ) {
@@ -115,6 +136,207 @@ class Media {
 			$this->preloads[ $url ] = '<link rel="preload" as="image" href="' . esc_url( $url ) . '" fetchpriority="high">';
 		}
 		return $html;
+	}
+
+	/**
+	 * Main image(s) by <img> index: index => array( media, high ).
+	 *
+	 * Elementor pages often have two tops: one for desktop (hidden on mobile) and a
+	 * copy for mobile (hidden on desktop). The main image of each device is kept
+	 * out of lazy load; when the files differ, each preload only runs on its device.
+	 */
+	private function find_lcp( $html ) {
+		$main = $this->find_lcp_index( $html );
+		if ( $main < 0 ) {
+			return array();
+		}
+		$map = array(
+			$main => array(
+				'media' => '',
+				'high'  => true,
+			),
+		);
+		preg_match_all( '#<img\b[^>]*>#i', $html, $imgs, PREG_OFFSET_CAPTURE );
+		$hidden_mobile  = self::class_ranges( $html, 'elementor-hidden-mobile' );
+		$hidden_desktop = self::class_ranges( $html, 'elementor-hidden-desktop' );
+		$pos            = $imgs[0][ $main ][1];
+		if ( self::in_ranges( $pos, $hidden_mobile ) ) {
+			$own   = $hidden_mobile;  // Main image is desktop only.
+			$other = $hidden_desktop; // Look for the mobile-only copy.
+			$main_is_desktop = true;
+		} elseif ( self::in_ranges( $pos, $hidden_desktop ) ) {
+			$own   = $hidden_desktop;
+			$other = $hidden_mobile;
+			$main_is_desktop = false;
+		} else {
+			return $map;
+		}
+
+		$start = 0;
+		if ( preg_match( self::CONTENT_MARKERS, $html, $mk, PREG_OFFSET_CAPTURE ) ) {
+			$start = $mk[0][1];
+		}
+		$copy = -1;
+		foreach ( $imgs[0] as $i => $img ) {
+			if ( $i === $main || $img[1] < $start || self::in_ranges( $img[1], $own ) || ! self::is_candidate( Html::attrs( $img[0] ) ) ) {
+				continue;
+			}
+			// First image the other device shows. Only a device-only copy counts:
+			// an image both devices share is ordinary content.
+			if ( self::in_ranges( $img[1], $other ) ) {
+				$copy = $i;
+			}
+			break;
+		}
+		if ( $copy < 0 ) {
+			return $map;
+		}
+
+		$src_main = Html::decoded( Html::attrs( $imgs[0][ $main ][0] ), 'src' );
+		$src_copy = Html::decoded( Html::attrs( $imgs[0][ $copy ][0] ), 'src' );
+		if ( $src_main === $src_copy ) {
+			$map[ $copy ] = $map[ $main ]; // Same file: one preload serves both.
+			return $map;
+		}
+		$bp      = self::mobile_breakpoint( $html );
+		$mobile  = '(max-width: ' . $bp . 'px)';
+		$desktop = '(min-width: ' . ( $bp + 1 ) . 'px)';
+		$map[ $main ] = array(
+			'media' => $main_is_desktop ? $desktop : $mobile,
+			'high'  => false,
+		);
+		$map[ $copy ] = array(
+			'media' => $main_is_desktop ? $mobile : $desktop,
+			'high'  => false,
+		);
+		return $map;
+	}
+
+	/** Not an icon, an SVG or an inline image. */
+	private static function is_candidate( array $attrs ) {
+		$src = Html::decoded( $attrs, 'src' );
+		if ( '' === $src || 0 === stripos( $src, 'data:' ) || preg_match( '#\.svg(\?|$)#i', $src ) ) {
+			return false;
+		}
+		return ! ( isset( $attrs['width'] ) && (int) $attrs['width'] > 0 && (int) $attrs['width'] < 150 );
+	}
+
+	/** Start and end offsets of every element that carries the class. */
+	private static function class_ranges( $html, $class ) {
+		return self::element_ranges( $html, self::class_re( $class ) );
+	}
+
+	/** Regex piece: the opening tag has this class among its classes. */
+	private static function class_re( $class ) {
+		return '\sclass\s*=\s*["\'](?:[^"\']*\s)?' . preg_quote( $class, '#' ) . '(?=[\s"\'])';
+	}
+
+	/** Regex piece: the opening tag has this attribute with exactly this value. */
+	private static function attr_re( $name, $value ) {
+		return '\s' . $name . '\s*=\s*["\']' . preg_quote( $value, '#' ) . '["\']';
+	}
+
+	/** @var string[] Lines of the "Never lazy load" setting. */
+	private $exclude_rules = array();
+
+	/** @var array Ranges of the containers those lines point to. */
+	private $exclude_ranges = array();
+
+	/**
+	 * Reads the "Never lazy load" lines and finds the containers they name:
+	 * #id (CSS ID), .class, or a bare word (CSS ID, class or Elementor element ID).
+	 * File names only match the image itself.
+	 */
+	private function prepare_exclusions( $html ) {
+		$this->exclude_rules  = Settings::lines( 'lazy_exclude' );
+		$this->exclude_ranges = array();
+		foreach ( $this->exclude_rules as $rule ) {
+			$re = self::container_re( $rule );
+			if ( '' !== $re ) {
+				$this->exclude_ranges = array_merge( $this->exclude_ranges, self::element_ranges( $html, $re ) );
+			}
+		}
+	}
+
+	private static function container_re( $rule ) {
+		if ( preg_match( '/^#([\w-]+)$/', $rule, $m ) ) {
+			return self::attr_re( 'id', $m[1] );
+		}
+		if ( preg_match( '/^\.([\w-]+)$/', $rule, $m ) ) {
+			return self::class_re( $m[1] );
+		}
+		if ( preg_match( '/^[\w-]+$/', $rule ) ) {
+			return '(?:' . self::attr_re( 'id', $rule ) . '|' . self::attr_re( 'data-id', $rule ) . '|' . self::class_re( $rule ) . '|' . self::class_re( 'elementor-element-' . $rule ) . ')';
+		}
+		return ''; // Has a dot or slash: a file name or URL.
+	}
+
+	/** Whether the user excluded this element (by its own attributes or a container around it). */
+	private function is_excluded( array $attrs, $pos ) {
+		if ( ! $this->exclude_rules ) {
+			return false;
+		}
+		if ( self::in_ranges( $pos, $this->exclude_ranges ) ) {
+			return true;
+		}
+		$id      = isset( $attrs['id'] ) ? (string) $attrs['id'] : '';
+		$classes = isset( $attrs['class'] ) ? preg_split( '/\s+/', trim( (string) $attrs['class'] ) ) : array();
+		$files   = '';
+		foreach ( array( 'src', 'srcset', 'data-src', 'data-srcset', 'style' ) as $name ) {
+			$files .= ' ' . Html::decoded( $attrs, $name );
+		}
+		foreach ( $this->exclude_rules as $rule ) {
+			$first = $rule[0];
+			$name  = ( '#' === $first || '.' === $first ) ? substr( $rule, 1 ) : $rule;
+			if ( '.' !== $first && '' !== $id && $id === $name ) {
+				return true;
+			}
+			if ( '#' !== $first && ( in_array( $name, $classes, true ) || in_array( 'elementor-element-' . $name, $classes, true ) ) ) {
+				return true;
+			}
+			if ( '#' !== $first && '.' !== $first && false !== stripos( $files, $rule ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Start and end offsets of every container whose opening tag matches the regex piece. */
+	private static function element_ranges( $html, $attr_re ) {
+		$out = array();
+		$re  = '#<(div|section|header|footer|aside|article|main|nav|figure|picture|ul|ol|li|p|span|a)\b(?=[^>]*' . $attr_re . ')[^>]*>#i';
+		if ( ! preg_match_all( $re, $html, $m, PREG_OFFSET_CAPTURE | PREG_SET_ORDER ) ) {
+			return $out;
+		}
+		foreach ( $m as $open ) {
+			$tag   = strtolower( $open[1][0] );
+			$from  = $open[0][1];
+			$pos   = $from + strlen( $open[0][0] );
+			$depth = 1;
+			while ( $depth > 0 && preg_match( '#<(/?)' . $tag . '\b[^>]*>#i', $html, $t, PREG_OFFSET_CAPTURE, $pos ) ) {
+				$depth += '/' === $t[1][0] ? -1 : 1;
+				$pos    = $t[0][1] + strlen( $t[0][0] );
+			}
+			$out[] = array( $from, $depth > 0 ? strlen( $html ) : $pos );
+		}
+		return $out;
+	}
+
+	private static function in_ranges( $pos, array $ranges ) {
+		foreach ( $ranges as $r ) {
+			if ( $pos > $r[0] && $pos < $r[1] ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Elementor's mobile breakpoint, read from its own CSS (default 767px). */
+	private static function mobile_breakpoint( $html ) {
+		if ( preg_match( '#@media\s*\(\s*max-width\s*:\s*(\d{3,4})px\s*\)\s*\{\s*\.elementor\s+\.elementor-hidden-mobile\s*\{#i', $html, $m ) ) {
+			return (int) $m[1];
+		}
+		return 767;
 	}
 
 	/**
@@ -139,15 +361,9 @@ class Media {
 			if ( $img[1] < $start ) {
 				continue;
 			}
-			$attrs = Html::attrs( $img[0] );
-			$src   = Html::decoded( $attrs, 'src' );
-			if ( '' === $src || 0 === stripos( $src, 'data:' ) || preg_match( '#\.svg(\?|$)#i', $src ) ) {
-				continue;
+			if ( self::is_candidate( Html::attrs( $img[0] ) ) ) {
+				return $i;
 			}
-			if ( isset( $attrs['width'] ) && (int) $attrs['width'] > 0 && (int) $attrs['width'] < 150 ) {
-				continue;
-			}
-			return $i;
 		}
 		return -1;
 	}
@@ -207,7 +423,7 @@ class Media {
 		return true;
 	}
 
-	private function add_lcp_preload( array $attrs ) {
+	private function add_lcp_preload( array $attrs, $media = '' ) {
 		$src = Html::decoded( $attrs, 'src' );
 		if ( '' === $src ) {
 			return;
@@ -218,6 +434,9 @@ class Media {
 			if ( ! empty( $attrs['sizes'] ) ) {
 				$tag .= ' imagesizes="' . esc_attr( Html::decoded( $attrs, 'sizes' ) ) . '"';
 			}
+		}
+		if ( '' !== $media ) {
+			$tag .= ' media="' . esc_attr( $media ) . '"';
 		}
 		$this->preloads[ $src ] = $tag . ' fetchpriority="high">';
 	}
@@ -257,16 +476,16 @@ class Media {
 			function ( $m ) use ( &$count ) {
 				$count++;
 				if ( $count <= 2 ) {
-					return $m[0]; // The first backgrounds may be at the top of the page.
+					return $m[0][0]; // The first backgrounds may be at the top of the page.
 				}
-				$attrs = Html::attrs( $m[0] );
-				if ( empty( $attrs['style'] ) || isset( $attrs['data-no-lazy'] ) ) {
-					return $m[0];
+				$attrs = Html::attrs( $m[0][0] );
+				if ( empty( $attrs['style'] ) || isset( $attrs['data-no-lazy'] ) || $this->is_excluded( $attrs, $m[0][1] ) ) {
+					return $m[0][0];
 				}
 				$style = Html::decoded( $attrs, 'style' );
 				// Only the background-image property (the "background:" shorthand also carries color and position).
 				if ( ! preg_match( '/background-image\s*:\s*url\(\s*[\'"]?([^\'")]+)[\'"]?\s*\)\s*;?/i', $style, $bg ) ) {
-					return $m[0];
+					return $m[0][0];
 				}
 				$this->uses_lazy_bg      = true;
 				$url                     = Assets::webp( $bg[1] );
@@ -276,9 +495,12 @@ class Media {
 				if ( '' === $attrs['style'] ) {
 					unset( $attrs['style'] );
 				}
-				return Html::tag( $m[1], $attrs );
+				return Html::tag( $m[1][0], $attrs );
 			},
-			$html
+			$html,
+			-1,
+			$total,
+			PREG_OFFSET_CAPTURE
 		);
 	}
 }

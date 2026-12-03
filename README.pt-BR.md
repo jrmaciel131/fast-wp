@@ -11,7 +11,7 @@ Plugin de desempenho gratuito para WordPress, feito para sites com Elementor. N�
 | Cache | Cache de página em disco (servido pelo Apache ou pelo PHP), GZIP, cache do navegador, pré-carregamento, limpeza automática ao editar no Elementor. URLs de anúncio (`utm_*`, `gclid`, `fbclid`, `gbraid`...) continuam usando o cache. |
 | CSS | Minificação e **remoção do CSS não usado** por página, com lista segura para menus, popups e efeitos do Elementor. O CSS completo carrega depois da primeira interação, como garantia. |
 | JavaScript | **Atraso até a interação**, defer (inclusive jQuery, mantendo a ordem dos scripts), minificação opcional. Pixels e GTM não são atrasados por padrão; o PixelYourSite é detectado e o jQuery é mantido junto. |
-| Imagens | Lazy load, imagem principal (LCP) com prioridade e pré-carregamento, miniatura no lugar do player do YouTube, lazy load de fundos, WebP criado no servidor. |
+| Imagens | Lazy load (com lista "nunca aplicar lazy load" por ID, classe, elemento do Elementor ou nome de arquivo), imagem principal (LCP) com prioridade e pré-carregamento, inclusive em topos do Elementor duplicados para computador e celular, miniatura no lugar do player do YouTube, lazy load de fundos, WebP criado no servidor. |
 | Fontes | Google Fonts servidas pelo próprio site, `font-display: swap`, pré-carregamento opcional da fonte principal. |
 | Limpeza | Emojis, embeds, cabeçalho, XML-RPC, Dashicons, CSS do Gutenberg, jQuery Migrate, Heartbeat. |
 | Outros | CDN, limpeza do banco, exportar e importar configurações entre sites, atualização automática pelo GitHub, painel em inglês e português. |

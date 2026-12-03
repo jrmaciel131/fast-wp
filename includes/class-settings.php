@@ -115,6 +115,7 @@ class Settings {
 				'fields' => array(
 					'lazy_images'      => array( 'checkbox', 1, t( 'Lazy load images' ), t( 'Images outside the screen only load when the visitor reaches them.' ) ),
 					'lazy_skip'        => array( 'number', 3, t( 'Skip lazy load for the first images' ), t( 'How many images at the top load right away (logo and banner).' ) ),
+					'lazy_exclude'     => array( 'textarea', '', t( 'Never lazy load' ), t( 'One per line. #id for a CSS ID, .class for a class, an Elementor element ID (e.g. 533b62c7) or part of the file name (e.g. banner-top). Works on the image itself or on any container around it. These images load right away.' ) ),
 					'image_dimensions' => array( 'checkbox', 1, t( 'Add missing image width and height' ), t( 'Reads the size of the image file so the browser reserves its space. Stops the page from jumping while images load (CLS), common in Elementor carousels.' ) ),
 					'lazy_iframes'     => array( 'checkbox', 1, t( 'Lazy load iframes (maps, videos)' ), '' ),
 					'youtube_facade'   => array( 'checkbox', 1, t( 'Replace YouTube videos with a thumbnail' ), t( 'The player only loads on click. Saves about 500 KB per video.' ) ),

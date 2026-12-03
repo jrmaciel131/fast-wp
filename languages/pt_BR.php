@@ -84,6 +84,8 @@ return array(
 	'Lazy load images'                                         => 'Lazy load de imagens',
 	'Images outside the screen only load when the visitor reaches them.' => 'Imagens fora da tela só carregam quando o visitante chega nelas.',
 	'Skip lazy load for the first images'                      => 'Não aplicar lazy load nas primeiras imagens',
+	'Never lazy load'                                          => 'Nunca aplicar lazy load',
+	'One per line. #id for a CSS ID, .class for a class, an Elementor element ID (e.g. 533b62c7) or part of the file name (e.g. banner-top). Works on the image itself or on any container around it. These images load right away.' => 'Um por linha. #id para um ID CSS, .classe para uma classe, o ID de um elemento do Elementor (ex.: 533b62c7) ou parte do nome do arquivo (ex.: banner-topo). Vale para a própria imagem ou para qualquer contêiner em volta dela. Essas imagens carregam na hora.',
 	'How many images at the top load right away (logo and banner).' => 'Quantidade de imagens do topo que carregam na hora (logo e banner).',
 	'Lazy load iframes (maps, videos)'                         => 'Lazy load de iframes (mapas, vídeos)',
 	'Add missing image width and height'                       => 'Preencher largura e altura das imagens sem medida',
