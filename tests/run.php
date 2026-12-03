@@ -243,8 +243,47 @@ check( (bool) preg_match( '#<link rel="preload"[^>]*desk\.webp[^>]*media="\(min-
 check( (bool) preg_match( '#<link rel="preload"[^>]*mob\.webp[^>]*media="\(max-width: 767px\)"#', $o6 ), 'mobile image preloaded on mobile only' );
 check( ! preg_match( '#<img[^>]*(desk|mob)\.webp[^>]*(loading=|fetchpriority=)#', $o6 ), 'device copies: no lazy load, no competing high priority' );
 $o7 = ( new Optimizer() )->process( str_replace( 'elementor-hidden-desktop elementor-hidden-tablet', 'other', $top( 'desk.webp', 'mob.webp' ) ) );
-check( ! preg_match( '#<link rel="preload"[^>]*mob\.webp#', $o7 ) && ! preg_match( '#<link rel="preload"[^>]*media=#', $o7 ), 'shared content image is not treated as the mobile top' );
+check( ! preg_match( '#<link rel="preload"[^>]*mob\.webp#', $o7 ) && (bool) preg_match( '#<link rel="preload"[^>]*desk\.webp[^>]*media="\(min-width: 768px\)"#', $o7 ), 'shared content image is not treated as the mobile top; desktop-only image preloaded on desktop only' );
 check( ! preg_match( '#<img[^>]*mob\.webp[^>]*loading="lazy"#', $o7 ), 'image marked fetchpriority="high" never gets lazy load' );
+
+echo "\n== Top section background (LCP) ==\n";
+$bg_page = function ( $mobile_top, $css ) use ( $bp_css ) {
+	return '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>T</title>' . $bp_css . '<style>' . $css . '</style></head><body>'
+		. '<div data-elementor-type="wp-page">'
+		. '<section class="elementor-element elementor-element-aaa111 elementor-hidden-mobile e-flex e-con e-parent" data-id="aaa111"><div class="e-con-inner">'
+		. '<img fetchpriority="high" src="' . FWP_TEST_HOME . '/logo-top.webp" width="1080" height="1080" alt="d"></div></section>'
+		. $mobile_top
+		. '<section class="elementor-element elementor-element-ccc333 e-flex e-con e-parent" data-id="ccc333"><p>x</p></section>'
+		. '<img src="' . FWP_TEST_HOME . '/x1.jpg" alt="1"><img src="' . FWP_TEST_HOME . '/x2.jpg" alt="2"><img src="' . FWP_TEST_HOME . '/x3.jpg" alt="3">'
+		. '</div></body></html>';
+};
+$mob_top = '<section class="elementor-element elementor-element-bbb222 elementor-hidden-desktop elementor-hidden-tablet e-flex e-con e-parent" data-id="bbb222"><div class="e-con-inner"><h1>Title</h1></div></section>';
+$bg_css  = '.elementor-9 .elementor-element.elementor-element-bbb222:not(.elementor-motion-effects-element-type-background), .elementor-9 .elementor-element.elementor-element-bbb222>.elementor-motion-effects-container>.elementor-motion-effects-layer{background-color:#111;background-image:url("' . FWP_TEST_HOME . '/retrato.webp");background-size:cover}'
+	. '.elementor-element-ccc333{background-image:url(' . FWP_TEST_HOME . '/far-below.webp)}'
+	. '.elementor-element-bbb222 .child{background-image:url(' . FWP_TEST_HOME . '/child.webp)}';
+$o10 = ( new Optimizer() )->process( $bg_page( $mob_top, $bg_css ) );
+check( (bool) preg_match( '#<link rel="preload" as="image" href="[^"]*retrato\.webp" media="\(max-width: 767px\)" fetchpriority="high">#', $o10 ), 'mobile top background preloaded, mobile only' );
+check( (bool) preg_match( '#<link rel="preload"[^>]*logo-top\.webp[^>]*media="\(min-width: 768px\)"#', $o10 ), 'desktop-only top image preloaded on desktop only' );
+check( false === strpos( $o10, 'far-below.webp" media' ) && ! preg_match( '#preload[^>]*(far-below|child)\.webp#', $o10 ), 'backgrounds of lower sections and child elements are not preloaded' );
+$o11 = ( new Optimizer() )->process( $bg_page( $mob_top, $bg_css . '@media(max-width:767px){.elementor-9 .elementor-element.elementor-element-bbb222:not(.elementor-motion-effects-element-type-background){background-image:url("' . FWP_TEST_HOME . '/retrato-mobile.webp")}}' ) );
+check( (bool) preg_match( '#preload[^>]*retrato-mobile\.webp[^>]*max-width: 767px#', $o11 ) && ! preg_match( '#preload[^>]*retrato\.webp#', $o11 ), 'mobile background from the mobile breakpoint rule wins' );
+$o12 = ( new Optimizer() )->process( $bg_page( str_replace( 'data-id="bbb222"', 'data-id="bbb222" style="background-image:url(' . FWP_TEST_HOME . '/inline-bg.webp)"', $mob_top ), '' ) );
+check( (bool) preg_match( '#preload[^>]*inline-bg\.webp[^>]*max-width: 767px#', $o12 ), 'background in the style attribute is found too' );
+$o13 = ( new Optimizer() )->process( $bg_page( '', $bg_css ) );
+check( (bool) preg_match( '#preload[^>]*far-below\.webp[^>]*max-width: 767px#', $o13 ) && ! preg_match( '#preload[^>]*retrato\.webp#', $o13 ), 'no mobile-only top: the first section shown on mobile is the mobile top' );
+$o15 = ( new Optimizer() )->process( $bg_page( str_replace( '<h1>Title</h1>', '<img fetchpriority="high" src="' . FWP_TEST_HOME . '/logo-top.webp" width="1080" height="1080" alt="m"><h1>Title</h1>', $mob_top ), $bg_css ) );
+check( (bool) preg_match( '#preload[^>]*retrato\.webp[^>]*max-width: 767px#', $o15 ) && 1 === preg_match_all( '#preload[^>]*logo-top\.webp#', $o15 ), 'top with a logo <img> and a background: both preloaded' );
+$wrapped = str_replace(
+	array( '<div data-elementor-type="wp-page">', '<section class="elementor-element elementor-element-ccc333' ),
+	array( '<div data-elementor-type="wp-page"><div class="elementor-element elementor-element-wrap1 e-con-full e-con e-parent" data-id="wrap1"><div class="elementor-widget-template"><div data-elementor-type="page">', '</div></div></div><section class="elementor-element elementor-element-ccc333' ),
+	$bg_page( $mob_top, $bg_css )
+);
+$o16 = ( new Optimizer() )->process( $wrapped );
+check( (bool) preg_match( '#preload[^>]*retrato\.webp[^>]*max-width: 767px#', $o16 ), 'top inside a template wrapper container is still found' );
+fwp_set( array( 'lcp_priority' => 0 ) );
+$o14 = ( new Optimizer() )->process( $bg_page( $mob_top, $bg_css ) );
+check( false === strpos( $o14, 'retrato.webp" media' ), 'off when "Prioritize the main image" is off' );
+fwp_set( array() );
 
 echo "\n== Never lazy load (user list) ==\n";
 $ex_page = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>T</title></head><body><main><p>t</p>'

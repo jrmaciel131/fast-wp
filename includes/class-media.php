@@ -30,6 +30,9 @@ class Media {
 		$webp      = (bool) Settings::get( 'webp_serve' );
 		$dims      = (bool) Settings::get( 'image_dimensions' );
 		$lcp_map   = $lcp ? $this->find_lcp( $html ) : array();
+		if ( $lcp ) {
+			$this->hero_backgrounds( $html );
+		}
 		$this->prepare_exclusions( $html );
 
 		$index = -1;
@@ -188,7 +191,16 @@ class Media {
 			}
 			break;
 		}
+		$bp      = self::mobile_breakpoint( $html );
+		$mobile  = '(max-width: ' . $bp . 'px)';
+		$desktop = '(min-width: ' . ( $bp + 1 ) . 'px)';
 		if ( $copy < 0 ) {
+			// No copy on the other device (it may use a background image there):
+			// the image is only preloaded where it is shown.
+			$map[ $main ] = array(
+				'media' => $main_is_desktop ? $desktop : $mobile,
+				'high'  => false,
+			);
 			return $map;
 		}
 
@@ -198,9 +210,6 @@ class Media {
 			$map[ $copy ] = $map[ $main ]; // Same file: one preload serves both.
 			return $map;
 		}
-		$bp      = self::mobile_breakpoint( $html );
-		$mobile  = '(max-width: ' . $bp . 'px)';
-		$desktop = '(min-width: ' . ( $bp + 1 ) . 'px)';
 		$map[ $main ] = array(
 			'media' => $main_is_desktop ? $desktop : $mobile,
 			'high'  => false,
@@ -210,6 +219,204 @@ class Media {
 			'high'  => false,
 		);
 		return $map;
+	}
+
+	/** @var string CSS of the page (inline styles and Elementor post files), set by the optimizer. */
+	public $css = '';
+
+	/** @var array|null Parsed $css. */
+	private $css_nodes = null;
+
+	/**
+	 * CSS that can paint the top of the page: inline <style> blocks and the
+	 * local Elementor post stylesheets (where section backgrounds live).
+	 */
+	public static function page_css( $html ) {
+		$css = '';
+		if ( preg_match_all( '#<style\b[^>]*>(.*?)</style\s*>#is', $html, $m ) ) {
+			$css .= implode( "\n", $m[1] );
+		}
+		if ( preg_match_all( '#<link\b[^>]*\sid\s*=\s*["\']elementor-post-\d+-css["\'][^>]*>#i', $html, $links ) ) {
+			foreach ( $links[0] as $link ) {
+				$attrs = Html::attrs( $link );
+				$href  = Html::decoded( $attrs, '' !== Html::decoded( $attrs, 'href' ) ? 'href' : 'data-fwp-href' );
+				$path  = '' !== $href ? Assets::url_to_path( preg_replace( '/[?#].*$/', '', $href ) ) : null;
+				if ( $path && is_file( $path ) && filesize( $path ) < 2 * 1024 * 1024 ) {
+					$css .= "\n" . (string) file_get_contents( $path ); // phpcs:ignore
+				}
+			}
+		}
+		return $css;
+	}
+
+	/**
+	 * When the top of the page shows a background image instead of an <img>
+	 * (common in Elementor heroes, often only on mobile), preloads it with high
+	 * priority, only on the device that shows that top.
+	 */
+	private function hero_backgrounds( $html ) {
+		$start = 0;
+		if ( preg_match( self::CONTENT_MARKERS, $html, $mk, PREG_OFFSET_CAPTURE ) ) {
+			$start = $mk[0][1];
+		}
+		$re = '#<(section|div)\b[^>]*\sclass\s*=\s*["\'](?:[^"\']*\s)?(?:e-parent|elementor-top-section)(?=[\s"\'])[^>]*>#i';
+		if ( ! preg_match_all( $re, $html, $tops, PREG_OFFSET_CAPTURE | PREG_SET_ORDER, $start ) ) {
+			return;
+		}
+		$bp    = self::mobile_breakpoint( $html );
+		$media = array(
+			'desktop' => '(min-width: ' . ( $bp + 1 ) . 'px)',
+			'mobile'  => '(max-width: ' . $bp . 'px)',
+		);
+		$want  = array(
+			'desktop' => true,
+			'mobile'  => true,
+		);
+		$hidden = array(
+			'desktop' => self::class_ranges( $html, 'elementor-hidden-desktop' ),
+			'mobile'  => self::class_ranges( $html, 'elementor-hidden-mobile' ),
+		);
+		$found  = array();
+		foreach ( $tops as $k => $top ) {
+			if ( ! $want['desktop'] && ! $want['mobile'] ) {
+				break;
+			}
+			$pos     = $top[0][1];
+			$attrs   = Html::attrs( $top[0][0] );
+			$class   = ' ' . preg_replace( '/\s+/', ' ', isset( $attrs['class'] ) ? (string) $attrs['class'] : '' ) . ' ';
+			$devices = array();
+			foreach ( array( 'desktop', 'mobile' ) as $d ) {
+				// Hidden by its own class or by a container around it.
+				if ( $want[ $d ] && false === strpos( $class, ' elementor-hidden-' . $d . ' ' ) && ! self::in_ranges( $pos, $hidden[ $d ] ) ) {
+					$devices[] = $d;
+				}
+			}
+			if ( ! $devices ) {
+				continue;
+			}
+			// Its background is in the first screen even when the section also has an
+			// <img> (a logo, a photo): usually it is the largest paint.
+			$urls = $this->background_urls( $attrs, $bp );
+			foreach ( $devices as $d ) {
+				if ( '' !== $urls[ $d ] && ! isset( $found[ $d ] ) ) {
+					$found[ $d ] = $urls[ $d ];
+				}
+			}
+			// A container that only wraps other sections (e.g. an Elementor template
+			// inside the page): the real top is the first section inside it.
+			$end = self::element_end( $html, strtolower( $top[1][0] ), $pos + strlen( $top[0][0] ) );
+			if ( isset( $tops[ $k + 1 ] ) && $tops[ $k + 1 ][0][1] < $end ) {
+				continue;
+			}
+			foreach ( $devices as $d ) {
+				$want[ $d ] = false; // This is the top of the page on that device.
+			}
+		}
+		if ( isset( $found['desktop'], $found['mobile'] ) && $found['desktop'] === $found['mobile'] ) {
+			$found = array( '' => $found['desktop'] );
+		}
+		foreach ( $found as $device => $url ) {
+			$url = Assets::webp( $url );
+			if ( ! isset( $this->preloads[ $url ] ) ) {
+				$this->preloads[ $url ] = '<link rel="preload" as="image" href="' . esc_url( $url ) . '"'
+					. ( '' !== $device ? ' media="' . esc_attr( $media[ $device ] ) . '"' : '' ) . ' fetchpriority="high">';
+			}
+		}
+	}
+
+	/**
+	 * Background image of a section on desktop and on mobile: from its style
+	 * attribute or from the CSS rules Elementor writes for its element ID.
+	 */
+	private function background_urls( array $attrs, $bp ) {
+		$out = array(
+			'desktop' => '',
+			'mobile'  => '',
+		);
+		$inline = self::css_background( Html::decoded( $attrs, 'style' ) );
+		if ( '' !== $inline ) {
+			$out['desktop'] = $inline;
+			$out['mobile']  = $inline;
+		}
+		$id = isset( $attrs['data-id'] ) ? (string) $attrs['data-id'] : '';
+		if ( '' === $id || ! preg_match( '/^[\w-]+$/', $id ) || false === strpos( $this->css, 'elementor-element-' . $id ) ) {
+			return $out;
+		}
+		if ( null === $this->css_nodes ) {
+			$this->css_nodes = Css_Parser::parse( Css_Parser::strip_comments( $this->css ) );
+		}
+		$self    = '/\.elementor-element-' . preg_quote( $id, '/' ) . '(?::not\([^)]*\))?(?:\s*>\s*\.elementor-motion-effects-container\s*>\s*\.elementor-motion-effects-layer)?$/';
+		$base    = '';
+		$tablet  = '';
+		$mobile  = '';
+		$visit   = function ( array $nodes, $prelude ) use ( &$visit, $self, $bp, &$base, &$tablet, &$mobile ) {
+			foreach ( $nodes as $n ) {
+				if ( 'group' === $n[0] ) {
+					if ( 0 === stripos( $n[1], '@media' ) ) {
+						$visit( $n[2], $n[1] );
+					}
+					continue;
+				}
+				if ( 'rule' !== $n[0] || false === stripos( $n[2], 'url(' ) ) {
+					continue;
+				}
+				$url = self::css_background( $n[2] );
+				if ( '' === $url ) {
+					continue;
+				}
+				$matches = false;
+				foreach ( Css_Parser::split_selectors( $n[1] ) as $sel ) {
+					if ( preg_match( $self, trim( $sel ) ) ) {
+						$matches = true;
+						break;
+					}
+				}
+				if ( ! $matches ) {
+					continue;
+				}
+				if ( '' === $prelude ) {
+					$base = $url;
+				} elseif ( preg_match( '/max-width\s*:\s*(\d+)px/i', $prelude, $mw ) && ! preg_match( '/min-width/i', $prelude ) ) {
+					if ( (int) $mw[1] <= $bp ) {
+						$mobile = $url;
+					} else {
+						$tablet = $url;
+					}
+				}
+			}
+		};
+		$visit( $this->css_nodes, '' );
+		if ( '' !== $base ) {
+			$out['desktop'] = $base;
+		}
+		$mob = '' !== $mobile ? $mobile : ( '' !== $tablet ? $tablet : $base );
+		if ( '' !== $mob ) {
+			$out['mobile'] = $mob;
+		}
+		return $out;
+	}
+
+	/** URL of background-image (or the background shorthand) in a declaration list. */
+	private static function css_background( $decls ) {
+		if ( '' === $decls || ! preg_match( '/background(?:-image)?\s*:[^;{}]*?url\(\s*[\'"]?([^\'")]+)[\'"]?\s*\)/i', $decls, $m ) ) {
+			return '';
+		}
+		$url = html_entity_decode( trim( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		// Only full URLs of real images (no inline data, no relative paths).
+		if ( ! preg_match( '#^(https?:)?//#i', $url ) || preg_match( '#\.svg(\?|$)#i', $url ) ) {
+			return '';
+		}
+		return $url;
+	}
+
+	/** Offset right after the closing tag of the element whose opening tag ends at $pos. */
+	private static function element_end( $html, $tag, $pos ) {
+		$depth = 1;
+		while ( $depth > 0 && preg_match( '#<(/?)' . $tag . '\b[^>]*>#i', $html, $t, PREG_OFFSET_CAPTURE, $pos ) ) {
+			$depth += '/' === $t[1][0] ? -1 : 1;
+			$pos    = $t[0][1] + strlen( $t[0][0] );
+		}
+		return $depth > 0 ? strlen( $html ) : $pos;
 	}
 
 	/** Not an icon, an SVG or an inline image. */
@@ -309,15 +516,8 @@ class Media {
 			return $out;
 		}
 		foreach ( $m as $open ) {
-			$tag   = strtolower( $open[1][0] );
 			$from  = $open[0][1];
-			$pos   = $from + strlen( $open[0][0] );
-			$depth = 1;
-			while ( $depth > 0 && preg_match( '#<(/?)' . $tag . '\b[^>]*>#i', $html, $t, PREG_OFFSET_CAPTURE, $pos ) ) {
-				$depth += '/' === $t[1][0] ? -1 : 1;
-				$pos    = $t[0][1] + strlen( $t[0][0] );
-			}
-			$out[] = array( $from, $depth > 0 ? strlen( $html ) : $pos );
+			$out[] = array( $from, self::element_end( $html, strtolower( $open[1][0] ), $from + strlen( $open[0][0] ) ) );
 		}
 		return $out;
 	}

@@ -47,9 +47,10 @@ class Optimizer {
 		$css  = new Css();
 		$html = $css->process( $html, $full );
 
+		$media       = new Media();
+		$media->css  = Media::page_css( $html ); // To find the top section's background image.
 		$style_guard = new Html();
 		$html        = $style_guard->protect( $html, array( 'style' ) );
-		$media       = new Media();
 		$html        = $media->process( $html );
 		$html        = $style_guard->restore( $html );
 

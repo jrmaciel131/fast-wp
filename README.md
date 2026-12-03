@@ -11,7 +11,7 @@ A free WordPress performance plugin built for Elementor sites. No paid tier, no 
 | Cache | Page cache on disk (served by Apache or PHP), GZIP, browser caching, preloading, automatic purge when you edit with Elementor. Ad URLs (`utm_*`, `gclid`, `fbclid`, `gbraid`...) still use the cache. |
 | CSS | Minification and **unused CSS removal** per page, with a safelist for Elementor menus, popups and effects. The full CSS loads after the first interaction as a safety net. |
 | JavaScript | **Delay until interaction**, defer (jQuery included, keeping script order), optional minification. Pixels and GTM are not delayed by default; PixelYourSite is detected and jQuery is kept with it. |
-| Images | Lazy load (with a "never lazy load" list by ID, class, Elementor element or file name), main image (LCP) with high priority and preload, also on Elementor tops duplicated for desktop and mobile, YouTube thumbnail instead of the player, lazy background images, WebP created on the server. |
+| Images | Lazy load (with a "never lazy load" list by ID, class, Elementor element or file name), main image (LCP) with high priority and preload, also on Elementor tops duplicated for desktop and mobile and for the top section's background image, YouTube thumbnail instead of the player, lazy background images, WebP created on the server. |
 | Fonts | Self-hosted Google Fonts, `font-display: swap`, optional preload of the main font. |
 | Cleanup | Emojis, embeds, head tags, XML-RPC, Dashicons, Gutenberg CSS, jQuery Migrate, Heartbeat. |
 | Other | CDN, database cleanup, settings export/import between sites, automatic updates from GitHub, English and Portuguese interface. |
